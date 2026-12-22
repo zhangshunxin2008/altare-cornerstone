@@ -132,6 +132,25 @@ instance_pid() {
     cat "${CS_HOME}/instance/$1/jazmin.pid" 2>/dev/null || true
 }
 
+stop_instance() {
+    local instance="$1"
+    local pid
+
+    pid="$(instance_pid "${instance}")"
+    if [[ -z "${pid}" ]] || ! kill -0 "${pid}" 2>/dev/null; then
+        return 0
+    fi
+
+    kill -TERM "${pid}" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        if ! kill -0 "${pid}" 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    kill -KILL "${pid}" 2>/dev/null || true
+}
+
 wait_for_instance() {
     local instance="$1"
     local port="$2"
@@ -171,18 +190,41 @@ dump_application_logs() {
 
 start_cornerstone() {
     cd "${CS_HOME}"
-    source ./writecof.sh "${BIZ_NAME}"
-    source ./writecof.sh "${WEB_NAME}"
+    local attempt
+    local ready=false
 
-    ./jazmin restartbg "${BIZ_NAME}"
-    if ! wait_for_instance "${BIZ_NAME}" "${BIZ_PORT}" 300; then
-        dump_application_logs
-        return 1
-    fi
+    # The bundled Oracle JDK 10 can occasionally abort the first dynamic proxy
+    # generation after a cold boot. A fresh JVM normally succeeds, so retry
+    # inside this container before asking Altare to restart the whole instance.
+    for attempt in $(seq 1 3); do
+        echo "[start] Cornerstone startup attempt ${attempt}/3..."
+        source ./writecof.sh "${BIZ_NAME}"
+        source ./writecof.sh "${WEB_NAME}"
 
-    ./jazmin restartbg "${WEB_NAME}"
-    if ! wait_for_instance "${WEB_NAME}" "${WEB_PORT}" 300; then
-        dump_application_logs
+        ./jazmin restartbg "${BIZ_NAME}"
+        if ! wait_for_instance "${BIZ_NAME}" "${BIZ_PORT}" 300; then
+            dump_application_logs
+            stop_instance "${BIZ_NAME}"
+            stop_instance "${WEB_NAME}"
+            sleep 3
+            continue
+        fi
+
+        ./jazmin restartbg "${WEB_NAME}"
+        if ! wait_for_instance "${WEB_NAME}" "${WEB_PORT}" 300; then
+            dump_application_logs
+            stop_instance "${BIZ_NAME}"
+            stop_instance "${WEB_NAME}"
+            sleep 3
+            continue
+        fi
+
+        ready=true
+        break
+    done
+
+    if [[ "${ready}" != "true" ]]; then
+        echo "[fatal] Cornerstone failed after three startup attempts." >&2
         return 1
     fi
 
