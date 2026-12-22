@@ -69,6 +69,9 @@ jobs:
           done
 
           docker logs --tail 250 cornerstone-smoke
+          docker inspect cornerstone-smoke --format 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}'
+          docker cp cornerstone-smoke:/cshome/jazmin_server_jdk10/log /tmp/cornerstone-logs || true
+          find /tmp/cornerstone-logs -maxdepth 2 -type f -print -exec tail -n 300 {} \; || true
           if [[ "${status}" != "200" && "${status}" != "302" ]]; then
             echo "Smoke test failed with HTTP ${status}" >&2
             exit 1
