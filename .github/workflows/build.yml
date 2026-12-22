@@ -51,6 +51,8 @@ jobs:
           docker pull ghcr.io/${{ github.repository_owner }}/altare-cornerstone:latest
           docker run -d \
             --name cornerstone-smoke \
+            --cpus=1.25 \
+            --memory=4g \
             -p 18080:8080 \
             -e CORNERSTONE_DB_PASSWORD=smoke-test-only \
             ghcr.io/${{ github.repository_owner }}/altare-cornerstone:latest

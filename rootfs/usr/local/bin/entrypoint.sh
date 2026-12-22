@@ -95,10 +95,11 @@ export JAZMIN_DB_DBNAME="${DB_NAME}"
 export JAZMIN_DB_HOST="127.0.0.1"
 export JAZMIN_DB_PORT="3306"
 export JAZMIN_LOG_LEVEL="INFO"
+export JAVA_TOOL_OPTIONS="-XX:ActiveProcessorCount=2 -XX:+UseSerialGC -Xms256m -Xmx1024m -Djava.awt.headless=true"
 
 echo "[start] Starting Cornerstone..."
 cd "${CS_HOME}"
-./cornerstone start &
+nice -n 10 ./cornerstone start &
 CORNERSTONE_PID=$!
 
 echo "[start] Starting reverse proxy on port 8080..."
@@ -128,10 +129,22 @@ cleanup() {
 }
 trap cleanup TERM INT
 
+dump_application_logs() {
+    for log_file in \
+        "${CS_HOME}/log/CornerstoneBizSystem.log" \
+        "${CS_HOME}/log/CornerstoneWebSystem.log"; do
+        if [[ -f "${log_file}" ]]; then
+            echo "[logs] Last 120 lines of ${log_file}"
+            tail -n 120 "${log_file}" || true
+        fi
+    done
+}
+
 if wait -n "${MARIADB_PID}" "${CORNERSTONE_PID}" "${NGINX_PID}"; then
     EXIT_CODE=0
 else
     EXIT_CODE=$?
 fi
 echo "[stop] A required process exited with code ${EXIT_CODE}."
+dump_application_logs
 exit "${EXIT_CODE}"
