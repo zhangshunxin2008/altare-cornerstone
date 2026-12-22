@@ -151,6 +151,10 @@ cleanup() {
 trap cleanup TERM INT
 
 dump_application_logs() {
+    echo "[logs] Launcher metadata:"
+    ls -l "${CS_HOME}/jazmin" || true
+    file "${CS_HOME}/jazmin" || true
+    sed -n '1,240p' "${CS_HOME}/jazmin" 2>&1 || true
     echo "[logs] Available application logs:"
     ls -la "${CS_HOME}/log" || true
     echo "[logs] Last 120 lines of CornerstoneBizSystem.log"
