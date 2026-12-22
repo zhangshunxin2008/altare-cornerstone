@@ -1,0 +1,37 @@
+name: Promote verified image tag
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_tag:
+        description: Verified sha tag to promote to latest
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Point latest at the verified image
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPO="ghcr.io/${{ github.repository_owner }}/altare-cornerstone"
+          docker buildx imagetools create \
+            --tag "${REPO}:latest" \
+            "${REPO}:${{ inputs.source_tag }}"
+          docker buildx imagetools inspect "${REPO}:latest"
