@@ -99,7 +99,28 @@ export JAVA_TOOL_OPTIONS="-XX:ActiveProcessorCount=2 -XX:+UseSerialGC -Xms256m -
 
 echo "[start] Starting Cornerstone..."
 cd "${CS_HOME}"
-nice -n 10 ./cornerstone start &
+
+start_cornerstone() {
+    source ./writecof.sh CornerstoneBizSystem
+    source ./writecof.sh CornerstoneWebSystem
+
+    ./jazmin restartbg CornerstoneBizSystem
+    sleep 30
+    ./jazmin restartbg CornerstoneWebSystem
+
+    while true; do
+        for instance in CornerstoneBizSystem CornerstoneWebSystem; do
+            instance_pid="$(cat "instance/${instance}/jazmin.pid" 2>/dev/null || true)"
+            if [[ -z "${instance_pid}" ]] || ! kill -0 "${instance_pid}" 2>/dev/null; then
+                echo "[fatal] ${instance} is not running."
+                exit 1
+            fi
+        done
+        sleep 10
+    done
+}
+
+nice -n 10 bash -c "$(declare -f start_cornerstone); export JAVA_TOOL_OPTIONS; start_cornerstone" &
 CORNERSTONE_PID=$!
 
 echo "[start] Starting reverse proxy on port 8080..."
@@ -130,14 +151,12 @@ cleanup() {
 trap cleanup TERM INT
 
 dump_application_logs() {
-    for log_file in \
-        "${CS_HOME}/log/CornerstoneBizSystem.log" \
-        "${CS_HOME}/log/CornerstoneWebSystem.log"; do
-        if [[ -f "${log_file}" ]]; then
-            echo "[logs] Last 120 lines of ${log_file}"
-            tail -n 120 "${log_file}" || true
-        fi
-    done
+    echo "[logs] Available application logs:"
+    ls -la "${CS_HOME}/log" || true
+    echo "[logs] Last 120 lines of CornerstoneBizSystem.log"
+    tail -n 120 "${CS_HOME}/log/CornerstoneBizSystem.log" 2>&1 || true
+    echo "[logs] Last 120 lines of CornerstoneWebSystem.log"
+    tail -n 120 "${CS_HOME}/log/CornerstoneWebSystem.log" 2>&1 || true
 }
 
 if wait -n "${MARIADB_PID}" "${CORNERSTONE_PID}" "${NGINX_PID}"; then
