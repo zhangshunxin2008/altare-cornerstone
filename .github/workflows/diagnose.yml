@@ -1,0 +1,85 @@
+name: Diagnose JVM settings
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/diagnose.yml
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  diagnose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Run JVM flag variants
+        shell: bash
+        run: |
+          set -uo pipefail
+          IMAGE="ghcr.io/zhangshunxin2008/altare-cornerstone:sha-42c0527e4f9cb38d106de694810ea6a9bb8448a7"
+          docker pull "${IMAGE}"
+          echo "=== runner cpu ==="
+          lscpu | grep -E "Model name|Vendor ID|Flags" | cut -c1-200 || true
+
+          run_variant() {
+            local name="$1" biz="$2" web="$3" limits="$4"
+            echo ""
+            echo "################ VARIANT ${name} ################"
+            printf 'JAVA_MEM_OPTS=" %s "\n' "${biz}" > "/tmp/${name}-biz.env"
+            printf 'JAVA_MEM_OPTS=" %s "\n' "${web}" > "/tmp/${name}-web.env"
+            local extra=()
+            if [[ "${limits}" == "yes" ]]; then
+              extra=(--cpus=1.25 --memory=4g)
+            fi
+            docker run -d --name "diag-${name}" "${extra[@]}" \
+              -p 18081:8080 \
+              -v "/tmp/${name}-biz.env:/cshome/jazmin_server_jdk10/instance/CornerstoneBizSystem/env:ro" \
+              -v "/tmp/${name}-web.env:/cshome/jazmin_server_jdk10/instance/CornerstoneWebSystem/env:ro" \
+              "${IMAGE}" >/dev/null
+
+            local status="000"
+            for _ in $(seq 1 30); do
+              status="$(curl -sS -o /tmp/diag.html -w '%{http_code}' http://127.0.0.1:18081/ 2>/dev/null || true)"
+              if [[ "${status}" == "200" || "${status}" == "302" ]]; then
+                break
+              fi
+              if ! docker ps --format '{{.Names}}' | grep -qx "diag-${name}"; then
+                break
+              fi
+              sleep 4
+            done
+
+            echo "RESULT ${name}: http=${status}"
+            docker inspect "diag-${name}" --format 'status={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}' || true
+            docker logs --tail 25 "diag-${name}" 2>&1 | grep -E "\[init\]|\[start\]|\[ready\]|\[fatal\]|\[stop\]|start using|ClassFormatError|Exception|Error" | tail -15 || true
+            mkdir -p "/tmp/logs-${name}"
+            docker cp "diag-${name}:/data/cornerstone/log/." "/tmp/logs-${name}/" 2>/dev/null || true
+            for inst in CornerstoneBizSystem CornerstoneWebSystem; do
+              if [[ -f "/tmp/logs-${name}/${inst}.console.log" ]]; then
+                echo "--- ${inst}.console.log (head) ---"
+                head -n 25 "/tmp/logs-${name}/${inst}.console.log" | cut -c1-220
+                echo "--- ${inst}.console.log (tail) ---"
+                tail -n 8 "/tmp/logs-${name}/${inst}.console.log" | cut -c1-220
+              fi
+              if [[ -f "/tmp/logs-${name}/${inst}.log" ]]; then
+                if grep -q "start using" "/tmp/logs-${name}/${inst}.log"; then
+                  echo "${inst}: STARTED ($(grep -c 'start using' "/tmp/logs-${name}/${inst}.log") start markers)"
+                else
+                  echo "${inst}: NO start marker"
+                fi
+              else
+                echo "${inst}: no .log file"
+              fi
+            done
+            docker rm -f "diag-${name}" >/dev/null 2>&1 || true
+          }
+
+          run_variant orig2048 "-Xmx2048m -Xms2048m" "-Xmx1024m -Xms1024m" yes
+          run_variant tuned_noapc "-Xms256m -Xmx1024m" "-Xms256m -Xmx768m" yes
+          run_variant tuned_apc "-Xms256m -Xmx1024m -XX:ActiveProcessorCount=2" "-Xms256m -Xmx768m -XX:ActiveProcessorCount=2" yes
+          run_variant tuned_nolimits "-Xms256m -Xmx1024m -XX:ActiveProcessorCount=2" "-Xms256m -Xmx768m -XX:ActiveProcessorCount=2" no
+          run_variant fixed_noapc "-Xms1024m -Xmx1024m" "-Xms768m -Xmx768m" yes
