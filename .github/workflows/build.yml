@@ -32,15 +32,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and publish linux/amd64 image
+      # Push an immutable candidate tag first. `latest` is only moved after the
+      # smoke test proves the image starts inside the Altare 4 GiB / 1.25 CPU limits.
+      - name: Build and publish candidate image
         uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
           push: true
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/altare-cornerstone:latest
-            ghcr.io/${{ github.repository_owner }}/altare-cornerstone:sha-${{ github.sha }}
+          tags: ghcr.io/${{ github.repository_owner }}/altare-cornerstone:sha-${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -48,14 +48,15 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker pull ghcr.io/${{ github.repository_owner }}/altare-cornerstone:latest
+          IMAGE="ghcr.io/${{ github.repository_owner }}/altare-cornerstone:sha-${{ github.sha }}"
+          docker pull "${IMAGE}"
           docker run -d \
             --name cornerstone-smoke \
             --cpus=1.25 \
             --memory=4g \
             -p 18080:8080 \
             -e CORNERSTONE_DB_PASSWORD=smoke-test-only \
-            ghcr.io/${{ github.repository_owner }}/altare-cornerstone:latest
+            "${IMAGE}"
 
           status="000"
           for _ in $(seq 1 72); do
@@ -71,11 +72,36 @@ jobs:
           done
 
           docker logs --tail 250 cornerstone-smoke
-          docker inspect cornerstone-smoke --format 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}'
-          docker cp cornerstone-smoke:/cshome/jazmin_server_jdk10/log /tmp/cornerstone-logs || true
-          find /tmp/cornerstone-logs -maxdepth 2 -type f -print -exec tail -n 300 {} \; || true
+          docker inspect cornerstone-smoke --format 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}} oom={{.State.OOMKilled}}'
+          docker cp cornerstone-smoke:/data/cornerstone/log /tmp/cornerstone-logs || true
+          find /tmp/cornerstone-logs -maxdepth 2 -type f -print -exec tail -n 120 {} \; || true
+
           if [[ "${status}" != "200" && "${status}" != "302" ]]; then
             echo "Smoke test failed with HTTP ${status}" >&2
             exit 1
           fi
-          echo "Smoke test passed with HTTP ${status}"
+
+          body_size="$(wc -c < /tmp/cornerstone-smoke.html)"
+          echo "HTTP ${status}, body ${body_size} bytes"
+          if [[ "${status}" == "200" && "${body_size}" -lt 500 ]]; then
+            echo "Smoke test failed: response body too small to be the Cornerstone UI" >&2
+            exit 1
+          fi
+
+          for instance in CornerstoneBizSystem CornerstoneWebSystem; do
+            if ! grep -q "start using" "/tmp/cornerstone-logs/${instance}.log"; then
+              echo "Smoke test failed: ${instance} did not finish starting" >&2
+              exit 1
+            fi
+          done
+          echo "Smoke test passed: both Cornerstone services started and the UI responded"
+
+      - name: Promote verified image to latest
+        shell: bash
+        run: |
+          set -euo pipefail
+          REPO="ghcr.io/${{ github.repository_owner }}/altare-cornerstone"
+          docker buildx imagetools create \
+            --tag "${REPO}:latest" \
+            "${REPO}:sha-${{ github.sha }}"
+          docker buildx imagetools inspect "${REPO}:latest"

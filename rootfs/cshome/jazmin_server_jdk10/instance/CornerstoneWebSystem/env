@@ -1,0 +1,1 @@
+JAVA_MEM_OPTS=" -Xms256m -Xmx768m -XX:ActiveProcessorCount=2 "
